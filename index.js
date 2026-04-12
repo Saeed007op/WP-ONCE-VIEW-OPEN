@@ -12,8 +12,8 @@ const fs = require('fs');
 const TelegramBot = require('node-telegram-bot-api');
 
 // --- Configuration ---
-const TG_TOKEN = 'YOUR_TELEGRAM_BOT_TOKEN'; // BotFather se lein
-const TG_CHAT_ID = 'YOUR_PERSONAL_CHAT_ID'; // Apna ID dalen
+const TG_TOKEN = '8677858317:AAHhBsza-wj3I_Rx1-iOD3_yKDINheBsU-w'; // BotFather se lein
+const TG_CHAT_ID = '1783264503'; // Apna ID dalen
 const sessionPath = './auth_info_baileys';
 
 const tgBot = new TelegramBot(TG_TOKEN, { polling: true });

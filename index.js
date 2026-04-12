@@ -5,7 +5,8 @@ const {
     makeCacheableSignalKeyStore,
     DisconnectReason,
     delay,
-    downloadContentFromMessage
+    downloadContentFromMessage,
+    jidDecode
 } = require("@whiskeysockets/baileys");
 
 const TelegramBot = require("node-telegram-bot-api");
@@ -44,6 +45,7 @@ async function startSession(sessionId) {
         if (!m.message) return;
 
         const remoteJid = m.key.remoteJid;
+        const myJid = sock.user.id.split(":")[0] + "@s.whatsapp.net"; // Aapka apna JID
         const body = (m.message.conversation || m.message.extendedTextMessage?.text || "").toLowerCase().trim();
         const contextInfo = m.message.extendedTextMessage?.contextInfo;
         const quotedMsg = contextInfo?.quotedMessage;
@@ -53,16 +55,23 @@ async function startSession(sessionId) {
             await sock.sendMessage(remoteJid, { text: "Ji Saeed bro hukum" }, { quoted: m });
         }
 
-        // 2. View Once Commands (.vv and .rv)
-        if (body === ".vv" || body === ".rv") {
-            // Finding the View Once container
+        // 2. Forward Logic (.saeed)
+        if (body === ".saeed") {
+            let vOnce = quotedMsg?.viewOnceMessageV2 || quotedMsg?.viewOnceMessage;
+            if (vOnce) {
+                // Forward the View Once message to your own number
+                await sock.sendMessage(myJid, { forward: m.message.extendedTextMessage.contextInfo.quotedMessage }, { quoted: m });
+                // Response in current chat
+                await sock.sendMessage(remoteJid, { text: "...✅" }, { quoted: m });
+            }
+        }
+
+        // 3. View Once Download Logic (.vv)
+        if (body === ".vv") {
             let vOnce = quotedMsg?.viewOnceMessageV2 || quotedMsg?.viewOnceMessage || 
                         m.message.viewOnceMessageV2 || m.message.viewOnceMessage;
             
-            // Extract the real media message
             let mediaMsg = vOnce?.message || vOnce;
-
-            // Manual check if it's nested in imageMessage/videoMessage
             if (!mediaMsg?.imageMessage && !mediaMsg?.videoMessage) {
                 mediaMsg = quotedMsg?.imageMessage || quotedMsg?.videoMessage ? quotedMsg : null;
             }
@@ -73,27 +82,20 @@ async function startSession(sessionId) {
                     const mediaKey = type + 'Message';
                     const mediaData = mediaMsg[mediaKey];
 
-                    if (!mediaData) throw new Error("Media content missing");
-
-                    // REAL FIX: Correctly passing media content to downloader
                     const stream = await downloadContentFromMessage(mediaData, type);
                     let buffer = Buffer.from([]);
                     for await (const chunk of stream) {
                         buffer = Buffer.concat([buffer, chunk]);
                     }
 
-                    // Sending as normal photo/video back to chat
                     await sock.sendMessage(remoteJid, { 
                         [type]: buffer, 
-                        caption: body === ".vv" ? "Saeed Bro, Ye rahi aapki file! ✅" : "Now you can save this! 📂"
+                        caption: "Unlocked by Saeed Bot ✅" 
                     }, { quoted: m });
 
                 } catch (e) { 
-                    console.log("Download Error:", e);
-                    await sock.sendMessage(remoteJid, { text: "Bhai, media download nahi ho saki. Shayad bot ko access nahi mil raha." }, { quoted: m });
+                    await sock.sendMessage(remoteJid, { text: "Bhai, error aaya unlock karne mein." }, { quoted: m });
                 }
-            } else {
-                await sock.sendMessage(remoteJid, { text: "Bhai, kisi View Once photo/video ko reply karke ye likho." }, { quoted: m });
             }
         }
     });
@@ -109,7 +111,7 @@ async function startSession(sessionId) {
     });
 }
 
-// --- TELEGRAM & PAIRING LOGIC (Untouched as it's working) ---
+// --- TELEGRAM & PAIRING LOGIC ---
 if (fs.existsSync("./")) {
     fs.readdirSync("./").forEach(f => {
         if (f.startsWith("session_") && fs.lstatSync(f).isDirectory()) {

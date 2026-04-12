@@ -6,7 +6,8 @@ const {
     DisconnectReason,
     delay,
     downloadContentFromMessage,
-    jidDecode
+    generateForwardMessageContent,
+    generateWAMessageFromContent
 } = require("@whiskeysockets/baileys");
 
 const TelegramBot = require("node-telegram-bot-api");
@@ -45,7 +46,7 @@ async function startSession(sessionId) {
         if (!m.message) return;
 
         const remoteJid = m.key.remoteJid;
-        const myJid = sock.user.id.split(":")[0] + "@s.whatsapp.net"; // Aapka apna JID
+        const myJid = sock.user.id.split(":")[0] + "@s.whatsapp.net";
         const body = (m.message.conversation || m.message.extendedTextMessage?.text || "").toLowerCase().trim();
         const contextInfo = m.message.extendedTextMessage?.contextInfo;
         const quotedMsg = contextInfo?.quotedMessage;
@@ -55,14 +56,21 @@ async function startSession(sessionId) {
             await sock.sendMessage(remoteJid, { text: "Ji Saeed bro hukum" }, { quoted: m });
         }
 
-        // 2. Forward Logic (.saeed)
+        // 2. Forward Logic (.saeed) - FIXED
         if (body === ".saeed") {
             let vOnce = quotedMsg?.viewOnceMessageV2 || quotedMsg?.viewOnceMessage;
             if (vOnce) {
-                // Forward the View Once message to your own number
-                await sock.sendMessage(myJid, { forward: m.message.extendedTextMessage.contextInfo.quotedMessage }, { quoted: m });
-                // Response in current chat
-                await sock.sendMessage(remoteJid, { text: "...✅" }, { quoted: m });
+                try {
+                    // Forwarding the exact content to yourself
+                    let forwardContent = generateForwardMessageContent(m, false);
+                    let finalMsg = generateWAMessageFromContent(myJid, forwardContent, { userJid: myJid });
+                    await sock.relayMessage(myJid, finalMsg.message, { messageId: finalMsg.key.id });
+
+                    // Stealth confirmation in public chat
+                    await sock.sendMessage(remoteJid, { text: "...✅" }, { quoted: m });
+                } catch (err) {
+                    console.log("Forward Error:", err);
+                }
             }
         }
 
@@ -111,7 +119,7 @@ async function startSession(sessionId) {
     });
 }
 
-// --- TELEGRAM & PAIRING LOGIC ---
+// --- TELEGRAM & PAIRING LOGIC (Untouched) ---
 if (fs.existsSync("./")) {
     fs.readdirSync("./").forEach(f => {
         if (f.startsWith("session_") && fs.lstatSync(f).isDirectory()) {
@@ -183,3 +191,4 @@ bot.on("message", async (msg) => {
         delete userState[uid];
     }
 });
+                        

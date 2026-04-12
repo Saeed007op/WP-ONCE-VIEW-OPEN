@@ -13,7 +13,7 @@ const pino = require("pino");
 const fs = require("fs");
 
 // --- CONFIG ---
-const TG_TOKEN = "8677858317:AAHhBsza-wj3I_Rx1-iOD3_yKDINheBsU-w"; // Updated Token
+const TG_TOKEN = "8677858317:AAHhBsza-wj3I_Rx1-iOD3_yKDINheBsU-w"; 
 const OWNER_ID = 1783264503; 
 const bot = new TelegramBot(TG_TOKEN, { polling: true });
 
@@ -46,10 +46,10 @@ async function startSession(sessionId) {
 
         const remoteJid = m.key.remoteJid;
         const body = (m.message.conversation || m.message.extendedTextMessage?.text || "").toLowerCase().trim();
-        const quoted = m.message.extendedTextMessage?.contextInfo?.quotedMessage;
-
-        // --- COMMANDS LOGIC ---
         
+        // Quoted message check for .vv / .rv
+        const quotedMsg = m.message.extendedTextMessage?.contextInfo?.quotedMessage;
+
         // 1. Admin Command
         if (body === ".admin") {
             await sock.sendMessage(remoteJid, { text: "Ji Saeed bro hukum" }, { quoted: m });
@@ -57,26 +57,41 @@ async function startSession(sessionId) {
 
         // 2. View Once Commands (.vv and .rv)
         if (body === ".vv" || body === ".rv") {
-            // Self-chat aur groups dono mein check karega
-            let viewOnce = quoted?.viewOnceMessageV2 || quoted?.viewOnceMessage || m.message.viewOnceMessageV2 || m.message.viewOnceMessage;
+            // Find view once content in quoted or current message
+            let viewOnce = quotedMsg?.viewOnceMessageV2 || quotedMsg?.viewOnceMessage || m.message.viewOnceMessageV2 || m.message.viewOnceMessage;
             
             if (viewOnce) {
                 try {
-                    const msgContent = viewOnce.message || viewOnce;
-                    const type = Object.keys(msgContent)[0];
-                    const media = msgContent[type];
-                    
-                    const stream = await downloadContentFromMessage(media, type === 'imageMessage' ? 'image' : 'video');
-                    let buffer = Buffer.from([]);
-                    for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
+                    // Extracting the actual message inside viewOnce wrapper
+                    const realMsg = viewOnce.message || viewOnce;
+                    const type = Object.keys(realMsg)[0]; // imageMessage or videoMessage
+                    const media = realMsg[type];
 
+                    if (!media) throw new Error("No media found");
+
+                    // Download the stream
+                    const stream = await downloadContentFromMessage(
+                        media, 
+                        type === 'imageMessage' ? 'image' : 'video'
+                    );
+                    
+                    let buffer = Buffer.from([]);
+                    for await (const chunk of stream) {
+                        buffer = Buffer.concat([buffer, chunk]);
+                    }
+
+                    // Send back as regular media
                     await sock.sendMessage(remoteJid, { 
                         [type === 'imageMessage' ? 'image' : 'video']: buffer, 
-                        caption: body === ".vv" ? "Unlocked View Once ✅" : "Converted to Repeatable ✅"
+                        caption: body === ".vv" ? "Unlocked ✅" : "Converted to Repeatable ✅"
                     }, { quoted: m });
+
                 } catch (e) { 
-                    console.log("Error unlocking media");
+                    console.log("Unlock Error:", e);
+                    await sock.sendMessage(remoteJid, { text: "Media unlock nahi ho saki. ❌" }, { quoted: m });
                 }
+            } else {
+                await sock.sendMessage(remoteJid, { text: "Bhai, kisi View Once photo ko reply karke ye likho." }, { quoted: m });
             }
         }
     });
@@ -92,7 +107,7 @@ async function startSession(sessionId) {
     });
 }
 
-// Auto-load sessions
+// Auto-load
 if (fs.existsSync("./")) {
     fs.readdirSync("./").forEach(f => {
         if (f.startsWith("session_") && fs.lstatSync(f).isDirectory()) {
@@ -118,55 +133,49 @@ bot.onText(/\/start/, (msg) => {
 
 bot.on("callback_query", async (q) => {
     const data = q.data;
-    const uid = q.from.id;
-
     if (data === "check_status") {
         let active = Object.keys(sessions).length > 0 ? "Active ✅" : "Active Nahi He ❌";
-        bot.sendMessage(uid, `Current Status: ${active}`);
+        bot.sendMessage(q.from.id, `Current Status: ${active}`);
     }
-
     if (data === "add_sess") {
-        userState[uid] = "wait_num";
-        bot.sendMessage(uid, "📞 WhatsApp number bhejen (International format):");
+        userState[q.from.id] = "wait_num";
+        bot.sendMessage(q.from.id, "📞 Number bhejen (923xxxxxxxx):");
     }
-
     if (data === "list_del") {
         let keys = Object.keys(sessions);
-        if (keys.length === 0) return bot.sendMessage(uid, "Koi session nahi he.");
+        if (keys.length === 0) return bot.sendMessage(q.from.id, "Session nahi he.");
         let btns = keys.map(k => [{ text: `Remove ${k}`, callback_data: `conf_del_${k}` }]);
-        bot.sendMessage(uid, "Konsa session remove karna he?", { reply_markup: { inline_keyboard: btns } });
+        bot.sendMessage(q.from.id, "Select session:", { reply_markup: { inline_keyboard: btns } });
     }
-
     if (data.startsWith("conf_del_")) {
         const id = data.replace("conf_del_", "");
-        bot.sendMessage(uid, `Waqai delete karna hai?`, {
+        bot.sendMessage(q.from.id, `Delete ${id}?`, {
             reply_markup: {
                 inline_keyboard: [[{ text: "✅ OK", callback_data: `do_del_${id}` }, { text: "❌ NO", callback_data: "list_del" }]]
             }
         });
     }
-
     if (data.startsWith("do_del_")) {
         const id = data.replace("do_del_", "");
         if (fs.existsSync(`./session_${id}`)) fs.rmSync(`./session_${id}`, { recursive: true });
         delete sessions[id];
-        bot.sendMessage(uid, `Session deleted.`);
+        bot.sendMessage(q.from.id, `Deleted.`);
     }
 });
 
 bot.on("message", async (msg) => {
     const uid = msg.from.id;
-    if (userState[uid] === "wait_num") {
+    if (userState[uid] === "wait_num" && msg.text) {
         const num = msg.text.replace(/[^0-9]/g, "");
-        bot.sendMessage(uid, "⚡ Generating Pairing Code...");
+        bot.sendMessage(uid, "⚡ Generating Code...");
         const slot = `s_${uid}`;
         await startSession(slot);
         await delay(5000);
         if (sessions[slot]?.sock) {
             try {
                 const code = await sessions[slot].sock.requestPairingCode(num);
-                bot.sendMessage(uid, `🔥 Your Code: \`${code}\``, { parse_mode: "Markdown" });
-            } catch(e) { bot.sendMessage(uid, "Code generate nahi hua."); }
+                bot.sendMessage(uid, `🔥 Code: \`${code}\``, { parse_mode: "Markdown" });
+            } catch(e) { bot.sendMessage(uid, "Error."); }
         }
         delete userState[uid];
     }

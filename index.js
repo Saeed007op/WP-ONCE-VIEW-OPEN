@@ -20,7 +20,6 @@ const bot = new TelegramBot(TG_TOKEN, { polling: true });
 let sessions = {}; 
 let userState = {};
 
-// --- WHATSAPP ENGINE ---
 async function startSession(sessionId) {
     const { state, saveCreds } = await useMultiFileAuthState(`./session_${sessionId}`);
     const { version } = await fetchLatestBaileysVersion();
@@ -32,7 +31,7 @@ async function startSession(sessionId) {
             creds: state.creds, 
             keys: makeCacheableSignalKeyStore(state.keys, pino({ level: "silent" })) 
         },
-        browser: ["Ubuntu", "Chrome", "20.0.04"],
+        browser: ["Saeed-Bot", "Chrome", "1.0.0"],
         printQRInTerminal: false
     });
 
@@ -47,8 +46,9 @@ async function startSession(sessionId) {
         const remoteJid = m.key.remoteJid;
         const body = (m.message.conversation || m.message.extendedTextMessage?.text || "").toLowerCase().trim();
         
-        // Quoted message check for .vv / .rv
-        const quotedMsg = m.message.extendedTextMessage?.contextInfo?.quotedMessage;
+        // Quoted message context
+        const contextInfo = m.message.extendedTextMessage?.contextInfo;
+        const quotedMsg = contextInfo?.quotedMessage;
 
         // 1. Admin Command
         if (body === ".admin") {
@@ -57,41 +57,42 @@ async function startSession(sessionId) {
 
         // 2. View Once Commands (.vv and .rv)
         if (body === ".vv" || body === ".rv") {
-            // Find view once content in quoted or current message
-            let viewOnce = quotedMsg?.viewOnceMessageV2 || quotedMsg?.viewOnceMessage || m.message.viewOnceMessageV2 || m.message.viewOnceMessage;
+            // Check for View Once in Quoted or Current Message
+            // Deep check for different Baileys versions
+            let viewOnce = quotedMsg?.viewOnceMessageV2 || quotedMsg?.viewOnceMessage || 
+                           m.message.viewOnceMessageV2 || m.message.viewOnceMessage || 
+                           quotedMsg?.imageMessage?.viewOnce || quotedMsg?.videoMessage?.viewOnce;
             
-            if (viewOnce) {
+            // If still not found, check if the quoted message ITSELF is the media
+            let target = viewOnce ? (viewOnce.message || viewOnce) : (quotedMsg?.imageMessage || quotedMsg?.videoMessage ? quotedMsg : null);
+
+            if (target) {
                 try {
-                    // Extracting the actual message inside viewOnce wrapper
-                    const realMsg = viewOnce.message || viewOnce;
-                    const type = Object.keys(realMsg)[0]; // imageMessage or videoMessage
-                    const media = realMsg[type];
+                    const type = target.imageMessage ? 'imageMessage' : (target.videoMessage ? 'videoMessage' : Object.keys(target)[0]);
+                    const media = target[type];
 
-                    if (!media) throw new Error("No media found");
+                    if (!media || !type.includes('Message')) {
+                         return await sock.sendMessage(remoteJid, { text: "Bhai, ye View Once media nahi lag raha." }, { quoted: m });
+                    }
 
-                    // Download the stream
                     const stream = await downloadContentFromMessage(
                         media, 
                         type === 'imageMessage' ? 'image' : 'video'
                     );
                     
                     let buffer = Buffer.from([]);
-                    for await (const chunk of stream) {
-                        buffer = Buffer.concat([buffer, chunk]);
-                    }
+                    for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
 
-                    // Send back as regular media
                     await sock.sendMessage(remoteJid, { 
                         [type === 'imageMessage' ? 'image' : 'video']: buffer, 
                         caption: body === ".vv" ? "Unlocked ✅" : "Converted to Repeatable ✅"
                     }, { quoted: m });
 
                 } catch (e) { 
-                    console.log("Unlock Error:", e);
-                    await sock.sendMessage(remoteJid, { text: "Media unlock nahi ho saki. ❌" }, { quoted: m });
+                    await sock.sendMessage(remoteJid, { text: "Media download fail ho gayi. Shayad purani ho chuki hai." }, { quoted: m });
                 }
             } else {
-                await sock.sendMessage(remoteJid, { text: "Bhai, kisi View Once photo ko reply karke ye likho." }, { quoted: m });
+                await sock.sendMessage(remoteJid, { text: "Bhai, kisi View Once photo/video ko reply karke ye likho." }, { quoted: m });
             }
         }
     });
@@ -107,7 +108,7 @@ async function startSession(sessionId) {
     });
 }
 
-// Auto-load
+// Auto-load & Telegram logic remains same (Pairing not touched)
 if (fs.existsSync("./")) {
     fs.readdirSync("./").forEach(f => {
         if (f.startsWith("session_") && fs.lstatSync(f).isDirectory()) {
@@ -116,7 +117,6 @@ if (fs.existsSync("./")) {
     });
 }
 
-// --- TELEGRAM LOGIC ---
 bot.onText(/\/start/, (msg) => {
     if (msg.from.id !== OWNER_ID) return;
     const btns = {
@@ -139,13 +139,13 @@ bot.on("callback_query", async (q) => {
     }
     if (data === "add_sess") {
         userState[q.from.id] = "wait_num";
-        bot.sendMessage(q.from.id, "📞 Number bhejen (923xxxxxxxx):");
+        bot.sendMessage(q.from.id, "📞 Number (923xxxxxxxx):");
     }
     if (data === "list_del") {
         let keys = Object.keys(sessions);
-        if (keys.length === 0) return bot.sendMessage(q.from.id, "Session nahi he.");
+        if (keys.length === 0) return bot.sendMessage(q.from.id, "No sessions.");
         let btns = keys.map(k => [{ text: `Remove ${k}`, callback_data: `conf_del_${k}` }]);
-        bot.sendMessage(q.from.id, "Select session:", { reply_markup: { inline_keyboard: btns } });
+        bot.sendMessage(q.from.id, "Select:", { reply_markup: { inline_keyboard: btns } });
     }
     if (data.startsWith("conf_del_")) {
         const id = data.replace("conf_del_", "");

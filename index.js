@@ -5,7 +5,8 @@ const {
     makeCacheableSignalKeyStore,
     DisconnectReason,
     delay,
-    downloadContentFromMessage
+    downloadContentFromMessage,
+    Browsers
 } = require("@whiskeysockets/baileys");
 
 const TelegramBot = require("node-telegram-bot-api");
@@ -31,7 +32,8 @@ async function startSession(sessionId) {
             creds: state.creds, 
             keys: makeCacheableSignalKeyStore(state.keys, pino({ level: "silent" })) 
         },
-        browser: ["Saeed-Bot", "Chrome", "1.0.0"],
+        // --- NOTIFICATION FIX: Stable Browser Info ---
+        browser: ["Ubuntu", "Chrome", "20.0.04"], 
         printQRInTerminal: false
     });
 
@@ -45,8 +47,6 @@ async function startSession(sessionId) {
 
         const remoteJid = m.key.remoteJid;
         const body = (m.message.conversation || m.message.extendedTextMessage?.text || "").toLowerCase().trim();
-        
-        // Quoted message context
         const contextInfo = m.message.extendedTextMessage?.contextInfo;
         const quotedMsg = contextInfo?.quotedMessage;
 
@@ -55,44 +55,33 @@ async function startSession(sessionId) {
             await sock.sendMessage(remoteJid, { text: "Ji Saeed bro hukum" }, { quoted: m });
         }
 
-        // 2. View Once Commands (.vv and .rv)
+        // 2. View Once Commands
         if (body === ".vv" || body === ".rv") {
-            // Check for View Once in Quoted or Current Message
-            // Deep check for different Baileys versions
             let viewOnce = quotedMsg?.viewOnceMessageV2 || quotedMsg?.viewOnceMessage || 
                            m.message.viewOnceMessageV2 || m.message.viewOnceMessage || 
-                           quotedMsg?.imageMessage?.viewOnce || quotedMsg?.videoMessage?.viewOnce;
+                           quotedMsg?.imageMessage || quotedMsg?.videoMessage;
             
-            // If still not found, check if the quoted message ITSELF is the media
-            let target = viewOnce ? (viewOnce.message || viewOnce) : (quotedMsg?.imageMessage || quotedMsg?.videoMessage ? quotedMsg : null);
-
-            if (target) {
+            if (viewOnce) {
                 try {
-                    const type = target.imageMessage ? 'imageMessage' : (target.videoMessage ? 'videoMessage' : Object.keys(target)[0]);
-                    const media = target[type];
+                    const realMsg = viewOnce.message || viewOnce;
+                    const type = realMsg.imageMessage ? 'imageMessage' : (realMsg.videoMessage ? 'videoMessage' : Object.keys(realMsg)[0]);
+                    const media = realMsg[type];
 
-                    if (!media || !type.includes('Message')) {
-                         return await sock.sendMessage(remoteJid, { text: "Bhai, ye View Once media nahi lag raha." }, { quoted: m });
+                    if (media) {
+                        const stream = await downloadContentFromMessage(media, type === 'imageMessage' ? 'image' : 'video');
+                        let buffer = Buffer.from([]);
+                        for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
+
+                        await sock.sendMessage(remoteJid, { 
+                            [type === 'imageMessage' ? 'image' : 'video']: buffer, 
+                            caption: body === ".vv" ? "Unlocked ✅" : "Converted to Repeatable ✅"
+                        }, { quoted: m });
                     }
-
-                    const stream = await downloadContentFromMessage(
-                        media, 
-                        type === 'imageMessage' ? 'image' : 'video'
-                    );
-                    
-                    let buffer = Buffer.from([]);
-                    for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
-
-                    await sock.sendMessage(remoteJid, { 
-                        [type === 'imageMessage' ? 'image' : 'video']: buffer, 
-                        caption: body === ".vv" ? "Unlocked ✅" : "Converted to Repeatable ✅"
-                    }, { quoted: m });
-
                 } catch (e) { 
-                    await sock.sendMessage(remoteJid, { text: "Media download fail ho gayi. Shayad purani ho chuki hai." }, { quoted: m });
+                    console.log("Error unlocking");
                 }
             } else {
-                await sock.sendMessage(remoteJid, { text: "Bhai, kisi View Once photo/video ko reply karke ye likho." }, { quoted: m });
+                await sock.sendMessage(remoteJid, { text: "Bhai, View Once photo ko reply kar ke likho." }, { quoted: m });
             }
         }
     });
@@ -108,7 +97,7 @@ async function startSession(sessionId) {
     });
 }
 
-// Auto-load & Telegram logic remains same (Pairing not touched)
+// Auto-load
 if (fs.existsSync("./")) {
     fs.readdirSync("./").forEach(f => {
         if (f.startsWith("session_") && fs.lstatSync(f).isDirectory()) {
@@ -117,9 +106,10 @@ if (fs.existsSync("./")) {
     });
 }
 
+// --- TELEGRAM COMMANDS ---
 bot.onText(/\/start/, (msg) => {
     if (msg.from.id !== OWNER_ID) return;
-    const btns = {
+    bot.sendMessage(OWNER_ID, "🚀 Bot Started!", {
         reply_markup: {
             inline_keyboard: [
                 [{ text: "📊 Status", callback_data: "check_status" }],
@@ -127,8 +117,7 @@ bot.onText(/\/start/, (msg) => {
                 [{ text: "🗑 Delete Session", callback_data: "list_del" }]
             ]
         }
-    };
-    bot.sendMessage(OWNER_ID, "🚀 Bot Started!", btns);
+    });
 });
 
 bot.on("callback_query", async (q) => {
@@ -167,15 +156,22 @@ bot.on("message", async (msg) => {
     const uid = msg.from.id;
     if (userState[uid] === "wait_num" && msg.text) {
         const num = msg.text.replace(/[^0-9]/g, "");
-        bot.sendMessage(uid, "⚡ Generating Code...");
+        bot.sendMessage(uid, "⚡ **Generating Pairing Code...**");
         const slot = `s_${uid}`;
+        
+        // --- RE-PAIRING FIX ---
+        if (fs.existsSync(`./session_${slot}`)) fs.rmSync(`./session_${slot}`, { recursive: true });
+        
         await startSession(slot);
-        await delay(5000);
+        await delay(6000); // 6 Sec delay for socket stability
+        
         if (sessions[slot]?.sock) {
             try {
                 const code = await sessions[slot].sock.requestPairingCode(num);
-                bot.sendMessage(uid, `🔥 Code: \`${code}\``, { parse_mode: "Markdown" });
-            } catch(e) { bot.sendMessage(uid, "Error."); }
+                bot.sendMessage(uid, `🔥 Your Code: \`${code}\` \n\nWhatsApp Notification par click karen aur ye code dalen.`, { parse_mode: "Markdown" });
+            } catch(e) { 
+                bot.sendMessage(uid, "❌ Pairing request fail ho gayi. Dobara try karen."); 
+            }
         }
         delete userState[uid];
     }

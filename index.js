@@ -5,8 +5,7 @@ const {
     makeCacheableSignalKeyStore,
     DisconnectReason,
     delay,
-    downloadContentFromMessage,
-    Browsers
+    downloadContentFromMessage
 } = require("@whiskeysockets/baileys");
 
 const TelegramBot = require("node-telegram-bot-api");
@@ -32,7 +31,6 @@ async function startSession(sessionId) {
             creds: state.creds, 
             keys: makeCacheableSignalKeyStore(state.keys, pino({ level: "silent" })) 
         },
-        // --- NOTIFICATION FIX: Stable Browser Info ---
         browser: ["Ubuntu", "Chrome", "20.0.04"], 
         printQRInTerminal: false
     });
@@ -55,33 +53,47 @@ async function startSession(sessionId) {
             await sock.sendMessage(remoteJid, { text: "Ji Saeed bro hukum" }, { quoted: m });
         }
 
-        // 2. View Once Commands
+        // 2. View Once Commands (.vv and .rv)
         if (body === ".vv" || body === ".rv") {
-            let viewOnce = quotedMsg?.viewOnceMessageV2 || quotedMsg?.viewOnceMessage || 
-                           m.message.viewOnceMessageV2 || m.message.viewOnceMessage || 
-                           quotedMsg?.imageMessage || quotedMsg?.videoMessage;
+            // Finding the View Once container
+            let vOnce = quotedMsg?.viewOnceMessageV2 || quotedMsg?.viewOnceMessage || 
+                        m.message.viewOnceMessageV2 || m.message.viewOnceMessage;
             
-            if (viewOnce) {
+            // Extract the real media message
+            let mediaMsg = vOnce?.message || vOnce;
+
+            // Manual check if it's nested in imageMessage/videoMessage
+            if (!mediaMsg?.imageMessage && !mediaMsg?.videoMessage) {
+                mediaMsg = quotedMsg?.imageMessage || quotedMsg?.videoMessage ? quotedMsg : null;
+            }
+
+            if (mediaMsg) {
                 try {
-                    const realMsg = viewOnce.message || viewOnce;
-                    const type = realMsg.imageMessage ? 'imageMessage' : (realMsg.videoMessage ? 'videoMessage' : Object.keys(realMsg)[0]);
-                    const media = realMsg[type];
+                    const type = mediaMsg.imageMessage ? 'image' : 'video';
+                    const mediaKey = type + 'Message';
+                    const mediaData = mediaMsg[mediaKey];
 
-                    if (media) {
-                        const stream = await downloadContentFromMessage(media, type === 'imageMessage' ? 'image' : 'video');
-                        let buffer = Buffer.from([]);
-                        for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
+                    if (!mediaData) throw new Error("Media content missing");
 
-                        await sock.sendMessage(remoteJid, { 
-                            [type === 'imageMessage' ? 'image' : 'video']: buffer, 
-                            caption: body === ".vv" ? "Unlocked ✅" : "Converted to Repeatable ✅"
-                        }, { quoted: m });
+                    // REAL FIX: Correctly passing media content to downloader
+                    const stream = await downloadContentFromMessage(mediaData, type);
+                    let buffer = Buffer.from([]);
+                    for await (const chunk of stream) {
+                        buffer = Buffer.concat([buffer, chunk]);
                     }
+
+                    // Sending as normal photo/video back to chat
+                    await sock.sendMessage(remoteJid, { 
+                        [type]: buffer, 
+                        caption: body === ".vv" ? "Saeed Bro, Ye rahi aapki file! ✅" : "Now you can save this! 📂"
+                    }, { quoted: m });
+
                 } catch (e) { 
-                    console.log("Error unlocking");
+                    console.log("Download Error:", e);
+                    await sock.sendMessage(remoteJid, { text: "Bhai, media download nahi ho saki. Shayad bot ko access nahi mil raha." }, { quoted: m });
                 }
             } else {
-                await sock.sendMessage(remoteJid, { text: "Bhai, View Once photo ko reply kar ke likho." }, { quoted: m });
+                await sock.sendMessage(remoteJid, { text: "Bhai, kisi View Once photo/video ko reply karke ye likho." }, { quoted: m });
             }
         }
     });
@@ -97,7 +109,7 @@ async function startSession(sessionId) {
     });
 }
 
-// Auto-load
+// --- TELEGRAM & PAIRING LOGIC (Untouched as it's working) ---
 if (fs.existsSync("./")) {
     fs.readdirSync("./").forEach(f => {
         if (f.startsWith("session_") && fs.lstatSync(f).isDirectory()) {
@@ -106,7 +118,6 @@ if (fs.existsSync("./")) {
     });
 }
 
-// --- TELEGRAM COMMANDS ---
 bot.onText(/\/start/, (msg) => {
     if (msg.from.id !== OWNER_ID) return;
     bot.sendMessage(OWNER_ID, "🚀 Bot Started!", {
@@ -156,22 +167,16 @@ bot.on("message", async (msg) => {
     const uid = msg.from.id;
     if (userState[uid] === "wait_num" && msg.text) {
         const num = msg.text.replace(/[^0-9]/g, "");
-        bot.sendMessage(uid, "⚡ **Generating Pairing Code...**");
+        bot.sendMessage(uid, "⚡ Generating Pairing Code...");
         const slot = `s_${uid}`;
-        
-        // --- RE-PAIRING FIX ---
         if (fs.existsSync(`./session_${slot}`)) fs.rmSync(`./session_${slot}`, { recursive: true });
-        
         await startSession(slot);
-        await delay(6000); // 6 Sec delay for socket stability
-        
+        await delay(6000);
         if (sessions[slot]?.sock) {
             try {
                 const code = await sessions[slot].sock.requestPairingCode(num);
-                bot.sendMessage(uid, `🔥 Your Code: \`${code}\` \n\nWhatsApp Notification par click karen aur ye code dalen.`, { parse_mode: "Markdown" });
-            } catch(e) { 
-                bot.sendMessage(uid, "❌ Pairing request fail ho gayi. Dobara try karen."); 
-            }
+                bot.sendMessage(uid, `🔥 Your Code: \`${code}\``, { parse_mode: "Markdown" });
+            } catch(e) { bot.sendMessage(uid, "Error."); }
         }
         delete userState[uid];
     }

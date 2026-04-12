@@ -12,13 +12,15 @@ const TelegramBot = require("node-telegram-bot-api");
 const pino = require("pino");
 const fs = require("fs");
 
-const TG_TOKEN = "8677858317:AAHhBsza-wj3I_Rx1-iOD3_yKDINheBsU-w";
+// --- CONFIG ---
+const TG_TOKEN = "8677858317:AAHhBsza-wj3I_Rx1-iOD3_yKDINheBsU-w"; // Updated Token
 const OWNER_ID = 1783264503; 
 const bot = new TelegramBot(TG_TOKEN, { polling: true });
 
 let sessions = {}; 
 let userState = {};
 
+// --- WHATSAPP ENGINE ---
 async function startSession(sessionId) {
     const { state, saveCreds } = await useMultiFileAuthState(`./session_${sessionId}`);
     const { version } = await fetchLatestBaileysVersion();
@@ -30,7 +32,7 @@ async function startSession(sessionId) {
             creds: state.creds, 
             keys: makeCacheableSignalKeyStore(state.keys, pino({ level: "silent" })) 
         },
-        browser: ["Saeed-Bot", "Chrome", "1.0.0"],
+        browser: ["Ubuntu", "Chrome", "20.0.04"],
         printQRInTerminal: false
     });
 
@@ -38,67 +40,68 @@ async function startSession(sessionId) {
 
     sock.ev.on("creds.update", saveCreds);
 
-    sock.ev.on("messages.upsert", async ({ messages, type }) => {
-        if (type !== 'notify') return;
+    sock.ev.on("messages.upsert", async ({ messages }) => {
         const m = messages[0];
-        if (!m.message || m.key.fromMe) return;
+        if (!m.message) return;
 
         const remoteJid = m.key.remoteJid;
         const body = (m.message.conversation || m.message.extendedTextMessage?.text || "").toLowerCase().trim();
         const quoted = m.message.extendedTextMessage?.contextInfo?.quotedMessage;
 
-        // 1. WhatsApp Admin Command
+        // --- COMMANDS LOGIC ---
+        
+        // 1. Admin Command
         if (body === ".admin") {
             await sock.sendMessage(remoteJid, { text: "Ji Saeed bro hukum" }, { quoted: m });
         }
 
         // 2. View Once Commands (.vv and .rv)
         if (body === ".vv" || body === ".rv") {
-            // Check if it's a view once message or if the quoted one is
-            let viewOnce = m.message.viewOnceMessageV2 || m.message.viewOnceMessage || quoted?.viewOnceMessageV2 || quoted?.viewOnceMessage;
+            // Self-chat aur groups dono mein check karega
+            let viewOnce = quoted?.viewOnceMessageV2 || quoted?.viewOnceMessage || m.message.viewOnceMessageV2 || m.message.viewOnceMessage;
             
             if (viewOnce) {
                 try {
                     const msgContent = viewOnce.message || viewOnce;
-                    const typeMedia = Object.keys(msgContent)[0];
-                    const media = msgContent[typeMedia];
+                    const type = Object.keys(msgContent)[0];
+                    const media = msgContent[type];
                     
-                    const stream = await downloadContentFromMessage(media, typeMedia === 'imageMessage' ? 'image' : 'video');
+                    const stream = await downloadContentFromMessage(media, type === 'imageMessage' ? 'image' : 'video');
                     let buffer = Buffer.from([]);
                     for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
 
                     await sock.sendMessage(remoteJid, { 
-                        [typeMedia === 'imageMessage' ? 'image' : 'video']: buffer, 
+                        [type === 'imageMessage' ? 'image' : 'video']: buffer, 
                         caption: body === ".vv" ? "Unlocked View Once ✅" : "Converted to Repeatable ✅"
                     }, { quoted: m });
                 } catch (e) { 
-                    console.log("Error unlocking:", e);
-                    await sock.sendMessage(remoteJid, { text: "Media unlock karne mein masla hua." }, { quoted: m });
+                    console.log("Error unlocking media");
                 }
-            } else {
-                await sock.sendMessage(remoteJid, { text: "Bhai, kisi View Once message ko reply karke command likho." }, { quoted: m });
             }
         }
     });
 
     sock.ev.on("connection.update", (up) => {
         const { connection, lastDisconnect } = up;
-        if (connection === "open") {
-            sessions[sessionId].status = "Active ✅";
-            bot.sendMessage(OWNER_ID, `✅ WhatsApp Session (${sessionId}) Connected!`);
-        }
+        if (connection === "open") sessions[sessionId].status = "Active ✅";
         if (connection === "close") {
             const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
             if (shouldReconnect) startSession(sessionId);
-            else {
-                delete sessions[sessionId];
-                bot.sendMessage(OWNER_ID, `❌ Session (${sessionId}) Logged Out.`);
-            }
+            else delete sessions[sessionId];
         }
     });
 }
 
-// Telegram Management
+// Auto-load sessions
+if (fs.existsSync("./")) {
+    fs.readdirSync("./").forEach(f => {
+        if (f.startsWith("session_") && fs.lstatSync(f).isDirectory()) {
+            startSession(f.replace("session_", ""));
+        }
+    });
+}
+
+// --- TELEGRAM LOGIC ---
 bot.onText(/\/start/, (msg) => {
     if (msg.from.id !== OWNER_ID) return;
     const btns = {
@@ -110,59 +113,61 @@ bot.onText(/\/start/, (msg) => {
             ]
         }
     };
-    bot.sendMessage(OWNER_ID, "🚀 Saeed's WhatsApp Bot Manager Started!", btns);
+    bot.sendMessage(OWNER_ID, "🚀 Bot Started!", btns);
 });
 
 bot.on("callback_query", async (q) => {
     const data = q.data;
+    const uid = q.from.id;
+
     if (data === "check_status") {
-        let keys = Object.keys(sessions);
-        if (keys.length === 0) return bot.sendMessage(OWNER_ID, "No active sessions. ❌");
-        let statusText = keys.map(k => `${k}: ${sessions[k].status}`).join("\n");
-        bot.sendMessage(OWNER_ID, `📊 Status:\n${statusText}`);
+        let active = Object.keys(sessions).length > 0 ? "Active ✅" : "Active Nahi He ❌";
+        bot.sendMessage(uid, `Current Status: ${active}`);
     }
+
     if (data === "add_sess") {
-        userState[OWNER_ID] = "wait_num";
-        bot.sendMessage(OWNER_ID, "📞 Number bhejen (e.g. 923xxxxxxxx):");
+        userState[uid] = "wait_num";
+        bot.sendMessage(uid, "📞 WhatsApp number bhejen (International format):");
     }
+
     if (data === "list_del") {
         let keys = Object.keys(sessions);
-        if (keys.length === 0) return bot.sendMessage(OWNER_ID, "Delete karne ke liye koi session nahi he.");
-        let btns = keys.map(k => [{ text: `🗑 Delete ${k}`, callback_data: `do_del_${k}` }]);
-        bot.sendMessage(OWNER_ID, "Session select karen:", { reply_markup: { inline_keyboard: btns } });
+        if (keys.length === 0) return bot.sendMessage(uid, "Koi session nahi he.");
+        let btns = keys.map(k => [{ text: `Remove ${k}`, callback_data: `conf_del_${k}` }]);
+        bot.sendMessage(uid, "Konsa session remove karna he?", { reply_markup: { inline_keyboard: btns } });
     }
+
+    if (data.startsWith("conf_del_")) {
+        const id = data.replace("conf_del_", "");
+        bot.sendMessage(uid, `Waqai delete karna hai?`, {
+            reply_markup: {
+                inline_keyboard: [[{ text: "✅ OK", callback_data: `do_del_${id}` }, { text: "❌ NO", callback_data: "list_del" }]]
+            }
+        });
+    }
+
     if (data.startsWith("do_del_")) {
         const id = data.replace("do_del_", "");
         if (fs.existsSync(`./session_${id}`)) fs.rmSync(`./session_${id}`, { recursive: true });
-        if (sessions[id]) delete sessions[id];
-        bot.sendMessage(OWNER_ID, `✅ Session ${id} deleted.`);
+        delete sessions[id];
+        bot.sendMessage(uid, `Session deleted.`);
     }
 });
 
 bot.on("message", async (msg) => {
-    if (msg.from.id !== OWNER_ID) return;
-    if (userState[OWNER_ID] === "wait_num" && msg.text) {
+    const uid = msg.from.id;
+    if (userState[uid] === "wait_num") {
         const num = msg.text.replace(/[^0-9]/g, "");
-        bot.sendMessage(OWNER_ID, "⚡ Generating Pairing Code...");
-        const slot = `s_${Date.now()}`; // Unique slot
+        bot.sendMessage(uid, "⚡ Generating Pairing Code...");
+        const slot = `s_${uid}`;
         await startSession(slot);
         await delay(5000);
         if (sessions[slot]?.sock) {
             try {
                 const code = await sessions[slot].sock.requestPairingCode(num);
-                bot.sendMessage(OWNER_ID, `🔥 Your Code: \`${code}\``, { parse_mode: "Markdown" });
-            } catch (e) { bot.sendMessage(OWNER_ID, "❌ Code generate nahi ho saka."); }
+                bot.sendMessage(uid, `🔥 Your Code: \`${code}\``, { parse_mode: "Markdown" });
+            } catch(e) { bot.sendMessage(uid, "Code generate nahi hua."); }
         }
-        delete userState[OWNER_ID];
+        delete userState[uid];
     }
 });
-
-// Start existing sessions
-if (fs.existsSync("./")) {
-    fs.readdirSync("./").forEach(f => {
-        if (f.startsWith("session_") && fs.lstatSync(f).isDirectory()) {
-            startSession(f.replace("session_", ""));
-        }
-    });
-}
-    

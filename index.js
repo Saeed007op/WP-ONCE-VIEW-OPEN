@@ -5,9 +5,7 @@ const {
     makeCacheableSignalKeyStore,
     DisconnectReason,
     delay,
-    downloadContentFromMessage,
-    generateForwardMessageContent,
-    generateWAMessageFromContent
+    downloadContentFromMessage
 } = require("@whiskeysockets/baileys");
 
 const TelegramBot = require("node-telegram-bot-api");
@@ -46,7 +44,7 @@ async function startSession(sessionId) {
         if (!m.message) return;
 
         const remoteJid = m.key.remoteJid;
-        const myJid = sock.user.id.split(":")[0] + "@s.whatsapp.net";
+        const myJid = sock.user.id.split(":")[0] + "@s.whatsapp.net"; 
         const body = (m.message.conversation || m.message.extendedTextMessage?.text || "").toLowerCase().trim();
         const contextInfo = m.message.extendedTextMessage?.contextInfo;
         const quotedMsg = contextInfo?.quotedMessage;
@@ -56,25 +54,45 @@ async function startSession(sessionId) {
             await sock.sendMessage(remoteJid, { text: "Ji Saeed bro hukum" }, { quoted: m });
         }
 
-        // 2. Forward Logic (.saeed) - FIXED
+        // 2. Saeed Command (Silent Download & Send to Me)
         if (body === ".saeed") {
-            let vOnce = quotedMsg?.viewOnceMessageV2 || quotedMsg?.viewOnceMessage;
-            if (vOnce) {
-                try {
-                    // Forwarding the exact content to yourself
-                    let forwardContent = generateForwardMessageContent(m, false);
-                    let finalMsg = generateWAMessageFromContent(myJid, forwardContent, { userJid: myJid });
-                    await sock.relayMessage(myJid, finalMsg.message, { messageId: finalMsg.key.id });
+            let vOnce = quotedMsg?.viewOnceMessageV2 || quotedMsg?.viewOnceMessage || 
+                        m.message.viewOnceMessageV2 || m.message.viewOnceMessage;
+            
+            let mediaMsg = vOnce?.message || vOnce;
+            if (!mediaMsg?.imageMessage && !mediaMsg?.videoMessage) {
+                mediaMsg = quotedMsg?.imageMessage || quotedMsg?.videoMessage ? quotedMsg : null;
+            }
 
-                    // Stealth confirmation in public chat
-                    await sock.sendMessage(remoteJid, { text: "...✅" }, { quoted: m });
-                } catch (err) {
-                    console.log("Forward Error:", err);
+            if (mediaMsg) {
+                try {
+                    const type = mediaMsg.imageMessage ? 'image' : 'video';
+                    const mediaKey = type + 'Message';
+                    const mediaData = mediaMsg[mediaKey];
+
+                    // Silent Download
+                    const stream = await downloadContentFromMessage(mediaData, type);
+                    let buffer = Buffer.from([]);
+                    for await (const chunk of stream) {
+                        buffer = Buffer.concat([buffer, chunk]);
+                    }
+
+                    // Send to your OWN number (Me/You)
+                    await sock.sendMessage(myJid, { 
+                        [type]: buffer, 
+                        caption: `Saeed Bro, ye rahi file jo aapne mangi thi! ✅` 
+                    });
+
+                    // Response in current chat (Stealth)
+                    await sock.sendMessage(remoteJid, { text: "..✅" }, { quoted: m });
+
+                } catch (e) { 
+                    console.log("Error in .saeed:", e);
                 }
             }
         }
 
-        // 3. View Once Download Logic (.vv)
+        // 3. Normal VV Command (If you want to open in same chat)
         if (body === ".vv") {
             let vOnce = quotedMsg?.viewOnceMessageV2 || quotedMsg?.viewOnceMessage || 
                         m.message.viewOnceMessageV2 || m.message.viewOnceMessage;
@@ -98,11 +116,11 @@ async function startSession(sessionId) {
 
                     await sock.sendMessage(remoteJid, { 
                         [type]: buffer, 
-                        caption: "Unlocked by Saeed Bot ✅" 
+                        caption: "Unlocked ✅" 
                     }, { quoted: m });
 
                 } catch (e) { 
-                    await sock.sendMessage(remoteJid, { text: "Bhai, error aaya unlock karne mein." }, { quoted: m });
+                    await sock.sendMessage(remoteJid, { text: "Error unlocking." }, { quoted: m });
                 }
             }
         }
@@ -119,7 +137,7 @@ async function startSession(sessionId) {
     });
 }
 
-// --- TELEGRAM & PAIRING LOGIC (Untouched) ---
+// Telegram & Auto-load Logic
 if (fs.existsSync("./")) {
     fs.readdirSync("./").forEach(f => {
         if (f.startsWith("session_") && fs.lstatSync(f).isDirectory()) {
@@ -143,33 +161,26 @@ bot.onText(/\/start/, (msg) => {
 
 bot.on("callback_query", async (q) => {
     const data = q.data;
+    const uid = q.from.id;
     if (data === "check_status") {
         let active = Object.keys(sessions).length > 0 ? "Active ✅" : "Active Nahi He ❌";
-        bot.sendMessage(q.from.id, `Current Status: ${active}`);
+        bot.sendMessage(uid, `Current Status: ${active}`);
     }
     if (data === "add_sess") {
-        userState[q.from.id] = "wait_num";
-        bot.sendMessage(q.from.id, "📞 Number (923xxxxxxxx):");
+        userState[uid] = "wait_num";
+        bot.sendMessage(uid, "📞 Number (923xxxxxxxx):");
     }
     if (data === "list_del") {
         let keys = Object.keys(sessions);
-        if (keys.length === 0) return bot.sendMessage(q.from.id, "No sessions.");
+        if (keys.length === 0) return bot.sendMessage(uid, "No sessions.");
         let btns = keys.map(k => [{ text: `Remove ${k}`, callback_data: `conf_del_${k}` }]);
-        bot.sendMessage(q.from.id, "Select:", { reply_markup: { inline_keyboard: btns } });
-    }
-    if (data.startsWith("conf_del_")) {
-        const id = data.replace("conf_del_", "");
-        bot.sendMessage(q.from.id, `Delete ${id}?`, {
-            reply_markup: {
-                inline_keyboard: [[{ text: "✅ OK", callback_data: `do_del_${id}` }, { text: "❌ NO", callback_data: "list_del" }]]
-            }
-        });
+        bot.sendMessage(uid, "Select:", { reply_markup: { inline_keyboard: btns } });
     }
     if (data.startsWith("do_del_")) {
         const id = data.replace("do_del_", "");
         if (fs.existsSync(`./session_${id}`)) fs.rmSync(`./session_${id}`, { recursive: true });
         delete sessions[id];
-        bot.sendMessage(q.from.id, `Deleted.`);
+        bot.sendMessage(uid, `Deleted.`);
     }
 });
 
@@ -191,4 +202,4 @@ bot.on("message", async (msg) => {
         delete userState[uid];
     }
 });
-                        
+            

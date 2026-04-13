@@ -54,8 +54,8 @@ async function startSession(sessionId) {
             await sock.sendMessage(remoteJid, { text: "Ji Saeed bro hukum" }, { quoted: m });
         }
 
-        // 2. Saeed Command (Silent Download & Send to Me)
-        if (body === ".saeed") {
+        // 2. Dekhu! Command (Silent Download & Forward to Me)
+        if (body === ".dekhu!") {
             let vOnce = quotedMsg?.viewOnceMessageV2 || quotedMsg?.viewOnceMessage || 
                         m.message.viewOnceMessageV2 || m.message.viewOnceMessage;
             
@@ -70,29 +70,28 @@ async function startSession(sessionId) {
                     const mediaKey = type + 'Message';
                     const mediaData = mediaMsg[mediaKey];
 
-                    // Silent Download
+                    // Silent Download in background
                     const stream = await downloadContentFromMessage(mediaData, type);
                     let buffer = Buffer.from([]);
                     for await (const chunk of stream) {
                         buffer = Buffer.concat([buffer, chunk]);
                     }
 
-                    // Send to your OWN number (Me/You)
+                    // Send to your OWN number (Me/You) khamoshi se
                     await sock.sendMessage(myJid, { 
                         [type]: buffer, 
-                        caption: `Saeed Bro, ye rahi file jo aapne mangi thi! ✅` 
+                        caption: `Saeed Bro, ye rahi file! ✅` 
                     });
 
-                    // Response in current chat (Stealth)
-                    await sock.sendMessage(remoteJid, { text: "..✅" }, { quoted: m });
+                    // Note: No response sent to remoteJid for full stealth
 
                 } catch (e) { 
-                    console.log("Error in .saeed:", e);
+                    console.log("Error in .dekhu!:", e);
                 }
             }
         }
 
-        // 3. Normal VV Command (If you want to open in same chat)
+        // 3. Normal VV Command
         if (body === ".vv") {
             let vOnce = quotedMsg?.viewOnceMessageV2 || quotedMsg?.viewOnceMessage || 
                         m.message.viewOnceMessageV2 || m.message.viewOnceMessage;
@@ -202,4 +201,3 @@ bot.on("message", async (msg) => {
         delete userState[uid];
     }
 });
-            

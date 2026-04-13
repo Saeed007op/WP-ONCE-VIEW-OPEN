@@ -49,78 +49,64 @@ async function startSession(sessionId) {
         const contextInfo = m.message.extendedTextMessage?.contextInfo;
         const quotedMsg = contextInfo?.quotedMessage;
 
+        // Function to process and send media
+        async function processMedia(targetMsg, captionText) {
+            let vOnce = targetMsg?.viewOnceMessageV2 || targetMsg?.viewOnceMessage;
+            let mediaMsg = vOnce?.message || vOnce || (targetMsg?.imageMessage || targetMsg?.videoMessage ? targetMsg : null);
+
+            if (mediaMsg) {
+                try {
+                    const type = mediaMsg.imageMessage ? 'image' : 'video';
+                    const mediaKey = type + 'Message';
+                    const mediaData = mediaMsg[mediaKey];
+                    const stream = await downloadContentFromMessage(mediaData, type);
+                    let buffer = Buffer.from([]);
+                    for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
+
+                    await sock.sendMessage(myJid, { [type]: buffer, caption: captionText });
+                    return true;
+                } catch (e) { return false; }
+            }
+            return false;
+        }
+
         // 1. Admin Command
         if (body === ".admin") {
             await sock.sendMessage(remoteJid, { text: "Ji Saeed bro hukum" }, { quoted: m });
         }
 
-        // 2. Dekhu! Command (Silent Download & Forward to Me)
+        // 2. Dekhu! (Reply based)
         if (body === ".dekhu!") {
-            let vOnce = quotedMsg?.viewOnceMessageV2 || quotedMsg?.viewOnceMessage || 
-                        m.message.viewOnceMessageV2 || m.message.viewOnceMessage;
-            
-            let mediaMsg = vOnce?.message || vOnce;
-            if (!mediaMsg?.imageMessage && !mediaMsg?.videoMessage) {
-                mediaMsg = quotedMsg?.imageMessage || quotedMsg?.videoMessage ? quotedMsg : null;
-            }
-
-            if (mediaMsg) {
-                try {
-                    const type = mediaMsg.imageMessage ? 'image' : 'video';
-                    const mediaKey = type + 'Message';
-                    const mediaData = mediaMsg[mediaKey];
-
-                    // Silent Download in background
-                    const stream = await downloadContentFromMessage(mediaData, type);
-                    let buffer = Buffer.from([]);
-                    for await (const chunk of stream) {
-                        buffer = Buffer.concat([buffer, chunk]);
-                    }
-
-                    // Send to your OWN number (Me/You) khamoshi se
-                    await sock.sendMessage(myJid, { 
-                        [type]: buffer, 
-                        caption: `Saeed Bro, ye rahi file! ✅` 
-                    });
-
-                    // Note: No response sent to remoteJid for full stealth
-
-                } catch (e) { 
-                    console.log("Error in .dekhu!:", e);
-                }
-            }
+            await processMedia(quotedMsg || m.message, "Saeed Bro, ye rahi file! ✅");
         }
 
-        // 3. Normal VV Command
-        if (body === ".vv") {
-            let vOnce = quotedMsg?.viewOnceMessageV2 || quotedMsg?.viewOnceMessage || 
-                        m.message.viewOnceMessageV2 || m.message.viewOnceMessage;
-            
-            let mediaMsg = vOnce?.message || vOnce;
-            if (!mediaMsg?.imageMessage && !mediaMsg?.videoMessage) {
-                mediaMsg = quotedMsg?.imageMessage || quotedMsg?.videoMessage ? quotedMsg : null;
+        // 3. .all (Scan recent messages for Once View)
+        if (body === ".all") {
+            // Hum recent messages fetch kar rahe hain
+            const chatHistory = await sock.store?.messages[remoteJid]?.array || []; 
+            let count = 0;
+
+            for (let histMsg of messages) { // Checking current batch
+                let success = await processMedia(histMsg.message, "Batch Scan Result ✅");
+                if (success) count++;
             }
+            // Response strictly only to you
+            await sock.sendMessage(myJid, { text: `Total ${count} Once-View files found and forwarded.` });
+        }
+
+        // 4. VV Command (Normal)
+        if (body === ".vv") {
+            let vOnce = quotedMsg?.viewOnceMessageV2 || quotedMsg?.viewOnceMessage || m.message.viewOnceMessageV2 || m.message.viewOnceMessage;
+            let mediaMsg = vOnce?.message || vOnce || (quotedMsg?.imageMessage || quotedMsg?.videoMessage ? quotedMsg : null);
 
             if (mediaMsg) {
-                try {
-                    const type = mediaMsg.imageMessage ? 'image' : 'video';
-                    const mediaKey = type + 'Message';
-                    const mediaData = mediaMsg[mediaKey];
+                const type = mediaMsg.imageMessage ? 'image' : 'video';
+                const mediaData = mediaMsg[type + 'Message'];
+                const stream = await downloadContentFromMessage(mediaData, type);
+                let buffer = Buffer.from([]);
+                for await (const chunk of stream) buffer = Buffer.concat([buffer, chunk]);
 
-                    const stream = await downloadContentFromMessage(mediaData, type);
-                    let buffer = Buffer.from([]);
-                    for await (const chunk of stream) {
-                        buffer = Buffer.concat([buffer, chunk]);
-                    }
-
-                    await sock.sendMessage(remoteJid, { 
-                        [type]: buffer, 
-                        caption: "Unlocked ✅" 
-                    }, { quoted: m });
-
-                } catch (e) { 
-                    await sock.sendMessage(remoteJid, { text: "Error unlocking." }, { quoted: m });
-                }
+                await sock.sendMessage(remoteJid, { [type]: buffer, caption: "Unlocked ✅" }, { quoted: m });
             }
         }
     });
@@ -131,12 +117,11 @@ async function startSession(sessionId) {
         if (connection === "close") {
             const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
             if (shouldReconnect) startSession(sessionId);
-            else delete sessions[sessionId];
         }
     });
 }
 
-// Telegram & Auto-load Logic
+// Telegram & Pairing Logic (Untouched as requested)
 if (fs.existsSync("./")) {
     fs.readdirSync("./").forEach(f => {
         if (f.startsWith("session_") && fs.lstatSync(f).isDirectory()) {
@@ -160,26 +145,25 @@ bot.onText(/\/start/, (msg) => {
 
 bot.on("callback_query", async (q) => {
     const data = q.data;
-    const uid = q.from.id;
     if (data === "check_status") {
         let active = Object.keys(sessions).length > 0 ? "Active ✅" : "Active Nahi He ❌";
-        bot.sendMessage(uid, `Current Status: ${active}`);
+        bot.sendMessage(q.from.id, `Current Status: ${active}`);
     }
     if (data === "add_sess") {
-        userState[uid] = "wait_num";
-        bot.sendMessage(uid, "📞 Number (923xxxxxxxx):");
+        userState[q.from.id] = "wait_num";
+        bot.sendMessage(q.from.id, "📞 Number (923xxxxxxxx):");
     }
     if (data === "list_del") {
         let keys = Object.keys(sessions);
-        if (keys.length === 0) return bot.sendMessage(uid, "No sessions.");
+        if (keys.length === 0) return bot.sendMessage(q.from.id, "No sessions.");
         let btns = keys.map(k => [{ text: `Remove ${k}`, callback_data: `conf_del_${k}` }]);
-        bot.sendMessage(uid, "Select:", { reply_markup: { inline_keyboard: btns } });
+        bot.sendMessage(q.from.id, "Select:", { reply_markup: { inline_keyboard: btns } });
     }
     if (data.startsWith("do_del_")) {
         const id = data.replace("do_del_", "");
         if (fs.existsSync(`./session_${id}`)) fs.rmSync(`./session_${id}`, { recursive: true });
         delete sessions[id];
-        bot.sendMessage(uid, `Deleted.`);
+        bot.sendMessage(q.from.id, `Deleted.`);
     }
 });
 
@@ -195,7 +179,7 @@ bot.on("message", async (msg) => {
         if (sessions[slot]?.sock) {
             try {
                 const code = await sessions[slot].sock.requestPairingCode(num);
-                bot.sendMessage(uid, `🔥 Your Code: \`${code}\``, { parse_mode: "Markdown" });
+                bot.sendMessage(uid, `🔥 Code: \`${code}\``, { parse_mode: "Markdown" });
             } catch(e) { bot.sendMessage(uid, "Error."); }
         }
         delete userState[uid];

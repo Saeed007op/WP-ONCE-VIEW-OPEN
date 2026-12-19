@@ -13,7 +13,7 @@ const pino = require("pino");
 const fs = require("fs");
 
 // --- CONFIG ---
-const TG_TOKEN = "8677858317:AAHhBsza-wj3I_Rx1-iOD3_yKDINheBsU-w"; 
+const TG_TOKEN = "8677858317:AAGixTjAzftb5B0aZ3s8HMMi9nWiNFZ4_B0"; 
 const OWNER_ID = 1783264503; 
 const bot = new TelegramBot(TG_TOKEN, { polling: true });
 

@@ -4,149 +4,261 @@ const {
     fetchLatestBaileysVersion,
     makeCacheableSignalKeyStore,
     DisconnectReason,
-    delay,
-    downloadContentFromMessage
+    Browsers,
+    downloadMediaMessage,
+    normalizeMessageContent,
+    extractMessageContent,
+    getContentType,
+    jidNormalizedUser
 } = require("@whiskeysockets/baileys");
 
 const TelegramBot = require("node-telegram-bot-api");
 const pino = require("pino");
 const fs = require("fs");
+const path = require("path");
 
-// --- CONFIG ---
-const TG_TOKEN = "8677858317:AAGixTjAzftb5B0aZ3s8HMMi9nWiNFZ4_B0"; 
-const OWNER_ID = 1783264503; 
+const TG_TOKEN = "8677858317:AAHhBsza-wj3I_Rx1-iOD3_yKDINheBsU-w";
+const OWNER_ID = 1783264503;
 const bot = new TelegramBot(TG_TOKEN, { polling: true });
+const log = pino({ level: "silent" });
 
-let sessions = {}; 
-let userState = {};
+const sessions = new Map();
+const userState = new Map();
 
-async function startSession(sessionId) {
-    const { state, saveCreds } = await useMultiFileAuthState(`./session_${sessionId}`);
-    const { version } = await fetchLatestBaileysVersion();
-    
-    const sock = makeWASocket({
-        version,
-        logger: pino({ level: "silent" }),
-        auth: { 
-            creds: state.creds, 
-            keys: makeCacheableSignalKeyStore(state.keys, pino({ level: "silent" })) 
-        },
-        browser: ["Ubuntu", "Chrome", "20.0.04"], 
-        printQRInTerminal: false
-    });
+const MEDIA_MAP = {
+    imageMessage: "image",
+    videoMessage: "video",
+    audioMessage: "audio",
+    documentMessage: "document",
+    stickerMessage: "sticker"
+};
 
-    sessions[sessionId] = { sock, status: "Connecting" };
-
-    sock.ev.on("creds.update", saveCreds);
-
-    sock.ev.on("messages.upsert", async ({ messages }) => {
-        const m = messages[0];
-        if (!m.message) return;
-
-        const remoteJid = m.key.remoteJid;
-        const myJid = sock.user.id.split(":")[0] + "@s.whatsapp.net"; 
-        const body = (m.message.conversation || m.message.extendedTextMessage?.text || "").toLowerCase().trim();
-        const contextInfo = m.message.extendedTextMessage?.contextInfo;
-        const quotedMsg = contextInfo?.quotedMessage;
-
-        // 1. Admin Command
-        if (body === ".admin") {
-            await sock.sendMessage(remoteJid, { text: "𝐒𝐚𝐞𝐞𝐝𝐬𝐚𝐡𝐢𝐥𝐥🔥 jani he apna" }, { quoted: m });
-        }
-
-        // 2. Dekhu! Command (Silent Download & Forward to Me)
-        if (body === ".dekhu!") {
-            let vOnce = quotedMsg?.viewOnceMessageV2 || quotedMsg?.viewOnceMessage || 
-                        m.message.viewOnceMessageV2 || m.message.viewOnceMessage;
-            
-            let mediaMsg = vOnce?.message || vOnce;
-            if (!mediaMsg?.imageMessage && !mediaMsg?.videoMessage) {
-                mediaMsg = quotedMsg?.imageMessage || quotedMsg?.videoMessage ? quotedMsg : null;
-            }
-
-            if (mediaMsg) {
-                try {
-                    const type = mediaMsg.imageMessage ? 'image' : 'video';
-                    const mediaKey = type + 'Message';
-                    const mediaData = mediaMsg[mediaKey];
-
-                    // Silent Download in background
-                    const stream = await downloadContentFromMessage(mediaData, type);
-                    let buffer = Buffer.from([]);
-                    for await (const chunk of stream) {
-                        buffer = Buffer.concat([buffer, chunk]);
-                    }
-
-                    // Send to your OWN number (Me/You) khamoshi se
-                    await sock.sendMessage(myJid, { 
-                        [type]: buffer, 
-                        caption: `Saeed Bro, ye rahi file! ✅` 
-                    });
-
-                    // Note: No response sent to remoteJid for full stealth
-
-                } catch (e) { 
-                    console.log("Error in .dekhu!:", e);
-                }
-            }
-        }
-
-        // 3. Normal VV Command
-        if (body === ".vv") {
-            let vOnce = quotedMsg?.viewOnceMessageV2 || quotedMsg?.viewOnceMessage || 
-                        m.message.viewOnceMessageV2 || m.message.viewOnceMessage;
-            
-            let mediaMsg = vOnce?.message || vOnce;
-            if (!mediaMsg?.imageMessage && !mediaMsg?.videoMessage) {
-                mediaMsg = quotedMsg?.imageMessage || quotedMsg?.videoMessage ? quotedMsg : null;
-            }
-
-            if (mediaMsg) {
-                try {
-                    const type = mediaMsg.imageMessage ? 'image' : 'video';
-                    const mediaKey = type + 'Message';
-                    const mediaData = mediaMsg[mediaKey];
-
-                    const stream = await downloadContentFromMessage(mediaData, type);
-                    let buffer = Buffer.from([]);
-                    for await (const chunk of stream) {
-                        buffer = Buffer.concat([buffer, chunk]);
-                    }
-
-                    await sock.sendMessage(remoteJid, { 
-                        [type]: buffer, 
-                        caption: "Unlocked ✅" 
-                    }, { quoted: m });
-
-                } catch (e) { 
-                    await sock.sendMessage(remoteJid, { text: "Error unlocking." }, { quoted: m });
-                }
-            }
-        }
-    });
-
-    sock.ev.on("connection.update", (up) => {
-        const { connection, lastDisconnect } = up;
-        if (connection === "open") sessions[sessionId].status = "Active ✅";
-        if (connection === "close") {
-            const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
-            if (shouldReconnect) startSession(sessionId);
-            else delete sessions[sessionId];
-        }
-    });
+function safeUnwrap(message) {
+    if (!message) return undefined;
+    try {
+        const normalized = normalizeMessageContent(message) || message;
+        return extractMessageContent(normalized) || normalized;
+    } catch {
+        return message;
+    }
 }
 
-// Telegram & Auto-load Logic
-if (fs.existsSync("./")) {
-    fs.readdirSync("./").forEach(f => {
-        if (f.startsWith("session_") && fs.lstatSync(f).isDirectory()) {
+function mediaTypeOf(content) {
+    if (!content) return null;
+    return MEDIA_MAP[getContentType(content)] || null;
+}
+
+async function downloadMedia(sock, target) {
+    const content = safeUnwrap(target.message);
+    if (!content) return null;
+
+    const mediaType = mediaTypeOf(content);
+    if (!mediaType) return null;
+
+    const buffer = await downloadMediaMessage(
+        { key: target.key, message: content },
+        "buffer",
+        { reuploadRequest: sock.updateMediaMessage },
+        { logger: log }
+    );
+
+    return { buffer, mediaType, content };
+}
+
+async function sendMedia(sock, jid, media, caption, quoted) {
+    const { buffer, mediaType, content } = media;
+    const payload = { [mediaType]: buffer };
+
+    if (mediaType === "document") {
+        payload.fileName = content.documentMessage?.fileName || "file";
+    }
+
+    if (["image", "video", "document"].includes(mediaType)) {
+        payload.caption = caption;
+    }
+
+    return sock.sendMessage(jid, payload, quoted ? { quoted } : {});
+}
+
+async function startSession(sessionId, pairingPhone = null, ownerUid = null) {
+    if (sessions.has(sessionId)) return;
+
+    const sessionDir = path.join(__dirname, `session_${sessionId}`);
+
+    try {
+        const { state, saveCreds } = await useMultiFileAuthState(sessionDir);
+        const { version } = await fetchLatestBaileysVersion();
+
+        const sock = makeWASocket({
+            version,
+            logger: log,
+            auth: {
+                creds: state.creds,
+                keys: makeCacheableSignalKeyStore(state.keys, log)
+            },
+            browser: Browsers.ubuntu("Chrome"),
+            markOnlineOnConnect: true,
+            syncFullHistory: false,
+            generateHighQualityLinkPreview: false
+        });
+
+        const session = {
+            sock,
+            status: "Connecting",
+            pairingPhone,
+            ownerUid,
+            pairingRequested: false
+        };
+
+        sessions.set(sessionId, session);
+
+        sock.ev.on("creds.update", saveCreds);
+
+        sock.ev.on("messages.upsert", async ({ messages, type }) => {
+            if (type && type !== "notify") return;
+
+            for (const m of messages) {
+                if (!m.message) continue;
+
+                const remoteJid = m.key.remoteJid;
+                if (!remoteJid) continue;
+
+                const content = safeUnwrap(m.message) || {};
+                const contentType = getContentType(content);
+
+                const text = contentType === "conversation"
+                    ? content.conversation
+                    : content?.extendedTextMessage?.text
+                        || content?.imageMessage?.caption
+                        || content?.videoMessage?.caption
+                        || "";
+
+                const body = (text || "").toLowerCase().trim();
+
+                if (body === ".admin") {
+                    await sock.sendMessage(remoteJid, { text: "Ji Saeed bro hukum" }, { quoted: m });
+                    continue;
+                }
+
+                if (body !== ".vv" && body !== ".dekhu!") continue;
+
+                const ctx = content?.extendedTextMessage?.contextInfo
+                    || m.message?.extendedTextMessage?.contextInfo;
+
+                const quotedRaw = ctx?.quotedMessage;
+
+                const target = quotedRaw
+                    ? {
+                        key: {
+                            ...m.key,
+                            id: ctx.stanzaId || m.key.id,
+                            participant: ctx.participant || m.key.participant
+                        },
+                        message: quotedRaw
+                    }
+                    : m;
+
+                try {
+                    const media = await downloadMedia(sock, target);
+
+                    if (!media) {
+                        if (body === ".vv") {
+                            await sock.sendMessage(remoteJid, { text: "Media nahi mila." }, { quoted: m });
+                        }
+                        continue;
+                    }
+
+                    if (body === ".dekhu!") {
+                        const myJid = sock.user?.id ? jidNormalizedUser(sock.user.id) : null;
+                        if (!myJid) continue;
+
+                        await sendMedia(sock, myJid, media, "Saeed Bro, ye rahi file! ✅", null);
+                    } else {
+                        await sendMedia(sock, remoteJid, media, "Unlocked ✅", m);
+                    }
+                } catch (e) {
+                    log.error({ e }, "media handling failed");
+                    if (body === ".vv") {
+                        await sock.sendMessage(remoteJid, { text: "Error unlocking." }, { quoted: m });
+                    }
+                }
+            }
+        });
+
+        sock.ev.on("connection.update", async (update) => {
+            const { connection, lastDisconnect, qr } = update;
+            const current = sessions.get(sessionId);
+            if (!current) return;
+
+            if (qr) {
+                if (current.pairingPhone && !sock.authState.creds.registered && !current.pairingRequested) {
+                    current.pairingRequested = true;
+
+                    try {
+                        const code = await sock.requestPairingCode(current.pairingPhone);
+                        if (current.ownerUid) {
+                            await bot.sendMessage(
+                                current.ownerUid,
+                                `🔥 Your Code: \`${code}\``,
+                                { parse_mode: "Markdown" }
+                            ).catch(() => {});
+                        }
+                    } catch (e) {
+                        current.pairingRequested = false;
+                        log.error({ e }, "pairing code request failed");
+
+                        if (current.ownerUid) {
+                            await bot.sendMessage(current.ownerUid, `Pairing error: ${e.message}`).catch(() => {});
+                        }
+                    }
+                }
+            }
+
+            if (connection === "open") {
+                current.status = "Active ✅";
+                current.pairingPhone = null;
+                current.pairingRequested = false;
+            }
+
+            if (connection === "close") {
+                const statusCode = lastDisconnect?.error?.output?.statusCode;
+                const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
+
+                sessions.delete(sessionId);
+
+                if (shouldReconnect) {
+                    setTimeout(() => {
+                        startSession(sessionId, current.pairingPhone, current.ownerUid);
+                    }, 3000);
+                } else if (fs.existsSync(sessionDir)) {
+                    fs.rmSync(sessionDir, { recursive: true, force: true });
+                }
+            }
+        });
+    } catch (e) {
+        log.error({ e }, "startSession failed");
+        if (ownerUid) {
+            await bot.sendMessage(ownerUid, `Session start error: ${e.message}`).catch(() => {});
+        }
+    }
+}
+
+function loadExistingSessions() {
+    if (!fs.existsSync(__dirname)) return;
+
+    for (const f of fs.readdirSync(__dirname)) {
+        const full = path.join(__dirname, f);
+        if (f.startsWith("session_") && fs.lstatSync(full).isDirectory()) {
             startSession(f.replace("session_", ""));
         }
-    });
+    }
 }
+
+loadExistingSessions();
 
 bot.onText(/\/start/, (msg) => {
     if (msg.from.id !== OWNER_ID) return;
+
     bot.sendMessage(OWNER_ID, "🚀 Bot Started!", {
         reply_markup: {
             inline_keyboard: [
@@ -161,43 +273,63 @@ bot.onText(/\/start/, (msg) => {
 bot.on("callback_query", async (q) => {
     const data = q.data;
     const uid = q.from.id;
+
     if (data === "check_status") {
-        let active = Object.keys(sessions).length > 0 ? "Active ✅" : "Active Nahi He ❌";
-        bot.sendMessage(uid, `Current Status: ${active}`);
+        const active = sessions.size > 0 ? "Active ✅" : "Active Nahi He ❌";
+        await bot.sendMessage(uid, `Current Status: ${active}`);
     }
+
     if (data === "add_sess") {
-        userState[uid] = "wait_num";
-        bot.sendMessage(uid, "📞 Number (923xxxxxxxx):");
+        userState.set(uid, { action: "wait_num" });
+        await bot.sendMessage(uid, "📞 Number (923xxxxxxxx):");
     }
+
     if (data === "list_del") {
-        let keys = Object.keys(sessions);
+        const keys = Array.from(sessions.keys());
         if (keys.length === 0) return bot.sendMessage(uid, "No sessions.");
-        let btns = keys.map(k => [{ text: `Remove ${k}`, callback_data: `conf_del_${k}` }]);
-        bot.sendMessage(uid, "Select:", { reply_markup: { inline_keyboard: btns } });
+
+        const btns = keys.map(k => [{ text: `Remove ${k}`, callback_data: `conf_del_${k}` }]);
+        await bot.sendMessage(uid, "Select:", { reply_markup: { inline_keyboard: btns } });
     }
-    if (data.startsWith("do_del_")) {
-        const id = data.replace("do_del_", "");
-        if (fs.existsSync(`./session_${id}`)) fs.rmSync(`./session_${id}`, { recursive: true });
-        delete sessions[id];
-        bot.sendMessage(uid, `Deleted.`);
+
+    if (data.startsWith("conf_del_") || data.startsWith("do_del_")) {
+        const id = data.replace("conf_del_", "").replace("do_del_", "");
+        const session = sessions.get(id);
+
+        if (session?.sock) {
+            try { await session.sock.logout(); } catch {}
+        }
+
+        const dir = path.join(__dirname, `session_${id}`);
+        if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+
+        sessions.delete(id);
+        await bot.sendMessage(uid, `Deleted ${id}.`);
     }
 });
 
 bot.on("message", async (msg) => {
     const uid = msg.from.id;
-    if (userState[uid] === "wait_num" && msg.text) {
+    const state = userState.get(uid);
+
+    if (state?.action === "wait_num" && msg.text) {
         const num = msg.text.replace(/[^0-9]/g, "");
-        bot.sendMessage(uid, "⚡ Generating Pairing Code...");
-        const slot = `s_${uid}`;
-        if (fs.existsSync(`./session_${slot}`)) fs.rmSync(`./session_${slot}`, { recursive: true });
-        await startSession(slot);
-        await delay(6000);
-        if (sessions[slot]?.sock) {
-            try {
-                const code = await sessions[slot].sock.requestPairingCode(num);
-                bot.sendMessage(uid, `🔥 Your Code: \`${code}\``, { parse_mode: "Markdown" });
-            } catch(e) { bot.sendMessage(uid, "Error."); }
+
+        if (num.length < 10 || num.length > 15) {
+            return bot.sendMessage(uid, "❌ Invalid number. Country code ke saath digits only.");
         }
-        delete userState[uid];
+
+        const slot = `s_${uid}`;
+        const dir = path.join(__dirname, `session_${slot}`);
+
+        if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+
+        userState.delete(uid);
+
+        await bot.sendMessage(uid, "⚡ Generating Pairing Code...");
+        await startSession(slot, num, uid);
     }
 });
+
+process.on("unhandledRejection", (e) => log.error({ e }, "unhandledRejection"));
+process.on("uncaughtException", (e) => log.error({ e }, "uncaughtException"));

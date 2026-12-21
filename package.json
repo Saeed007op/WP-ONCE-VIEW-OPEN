@@ -7,10 +7,10 @@
     "start": "node index.js"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "^6.6.0",
+    "@whiskeysockets/baileys": "^7.2.4",
     "pino": "^8.19.0",
     "axios": "^1.6.0",
     "node-telegram-bot-api": "^0.64.0",
-    "fs": "0.0.1-security"
+    "qrcode-terminal": "^0.12.0"
   }
 }
